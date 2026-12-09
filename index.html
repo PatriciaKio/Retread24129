@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReTread 24 - Healthy Habits demo</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1b2126; font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif; }
+  #panel { position: fixed; top: 12px; left: 12px; max-width: 340px; background: rgba(12,18,16,.86); color: #e8f2ec; border-radius: 10px; padding: 12px 14px; font-size: 14px; line-height: 1.45; z-index: 2; }
+  #panel h1 { font-size: 17px; margin: 0 0 4px; color: #7fe39a; }
+  #panel p { margin: 4px 0 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  button { font: inherit; border: 0; border-radius: 6px; padding: 6px 10px; cursor: pointer; background: #2f3d36; color: #fff; }
+  button.go { background: #23a04a; font-weight: 600; }
+  button:hover { filter: brightness(1.2); }
+  #panel a { color: #9fd8ff; }
+  #hint { color: #aab; font-size: 12px; }
+  #hide { position: absolute; top: 6px; right: 8px; background: none; padding: 2px 6px; color: #aab; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<button id="show" style="position:fixed;top:12px;left:12px;z-index:2;display:none">&#9776; Menu</button>
+<div id="panel">
+  <button id="hide" title="Hide panel">&times;</button>
+  <h1>ReTread 24 - Healthy Habits demo</h1>
+  <p>Two workers do the same 8 jobs in a tyre-recycling facility. <b style="color:#7fe39a">Sam</b> works the healthy way, <b style="color:#ff8a78">Alex</b> the unhealthy way. Watch their health meters on the board.</p>
+  <div class="row">
+    <button class="go" id="start">&#9654; Start</button>
+    <button id="pause">&#10073;&#10073; Pause</button>
+    <button id="prev">&#9664; Step</button>
+    <button id="next">Step &#9654;</button>
+  </div>
+  <div class="row">
+    <button data-view="overview">Overview</button>
+    <button data-view="board">Board</button>
+    <button data-view="sam">Sam</button>
+    <button data-view="alex">Alex</button>
+  </div>
+  <p id="hint">Drag to look around, scroll to zoom. On a Meta Quest, open this page in the Quest browser and press <b>Enter VR</b>; pull the trigger to start or restart.<br>
+  Illustrative training demo with simplified meters, not occupational-safety guidance. <a href="https://patriciakio.github.io/ReTread-24/">About ReTread 24</a></p>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// ---------------- Demo data (matches the Unreal HealthyHabitsDemo) ----------------
+const STEP_S = 15, SUMMARY_S = 10, N = 8;
+const STEPS = [
+  ['Suit up before you start', 'Hard hat, glasses, respirator,\near muffs, gloves and boots on.', 'Skips the PPE:\n"it\'s only a short job".'],
+  ['Receiving: moving tyres', 'Lets the robot cart carry the tyre\nand walks beside it.', 'Bends at the waist and twists\nto carry the tyre by hand.'],
+  ['Sorting: respect the robot cell', 'Robot slows as people come near.\nSam stays behind the yellow line.', 'Steps past the line: robot and line\nstop until a reset after Alex leaves.'],
+  ['Shredding: dust', 'Best control: an exhaust hood removes\ndust at the source. Respirator as backup.', 'Only a warning sign - no extraction,\nno mask. Breathes in rubber dust.'],
+  ['Shredding: noise', 'Above 85 dBA (8-hour average) ear\nprotection is needed. Sam wears muffs.', 'No hearing protection. Every +3 dB\ndoubles the noise dose.'],
+  ['Clearing a jam', 'Locks out and tags out the machine\nbefore reaching in.', 'Reaches into the running machine.\nHand caught: injury.'],
+  ['Mixing: isocyanate (MDI) binder', 'Chemical gloves, respirator and\na closed lid on the mixer.', 'Bare hands, open lid. Isocyanate can\ncause skin rash and occupational asthma.'],
+  ['Curing: heat stress (WBGT)', 'WBGT is over the 28 C limit, so\nSam drinks water and rests in the shade.', 'Ignores the WBGT warning, no water.\nDizzy, then collapses.'],
+];
+const METERS = ['Lungs (dust)', 'Hearing (noise)', 'Back (lifting)', 'Heat stress', 'Injury risk', 'Skin + asthma'];
+const TARGET_H = [
+  [0,0,0,0,.03,0],[0,0,.08,.03,.05,0],[0,0,.08,.05,.07,0],[.12,.02,.08,.08,.07,0],
+  [.13,.10,.10,.12,.07,0],[.14,.12,.12,.16,.09,0],[.15,.12,.12,.20,.09,.08],[.15,.12,.12,.08,.09,.08]];
+const TARGET_U = [
+  [0,0,0,0,.10,0],[.02,0,.78,.08,.25,0],[.02,0,.78,.10,.65,0],[.80,.15,.78,.15,.65,0],
+  [.82,.85,.80,.20,.70,0],[.84,.88,.82,.28,1,0],[.86,.88,.82,.35,1,.85],[.88,.90,.85,.95,1,.88]];
+// Lane layout in Unreal units: [outward cm, along cm]. Along runs from the board (0) toward the viewer.
+const SPOT = { start:[0,30], locker:[130,80], pile:[125,330], safe:[60,470], inCell:[190,460], machine:[110,650],
+  bench:[170,820], mixer:[170,740] };
+const PILE_AT=[210,330], CART_START=[200,250], CART_DROP=[80,395], CELL=[200,470], CELL_HALF=[80,70],
+  ARM_AT=[235,495], MACHINE_AT=[220,650], MIXER_AT=[255,740], COOLER_AT=[265,800];
+const GREEN='#3ce65a', RED='#ff4632', AMBER='#ffbe00', WHITE='#ffffff';
+const meterColor = v => v < .4 ? '#13bf26' : (v < .7 ? '#ff9900' : '#e60d08');
+
+// ---------------- Renderer, scene, camera ----------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1b2126);
+scene.fog = new THREE.Fog(0x1b2126, 25, 60);
+const rig = new THREE.Group(); scene.add(rig);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.05, 200);
+rig.add(camera);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true; controls.maxPolarAngle = Math.PI * 0.49;
+
+scene.add(new THREE.HemisphereLight(0xdfe9ff, 0x3a3328, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(6, 12, 10); scene.add(sun);
+
+const mats = new Map();
+function mat(color, emissive = 0) {
+  const k = color + '|' + emissive;
+  if (!mats.has(k)) mats.set(k, new THREE.MeshStandardMaterial({ color, roughness: .6, emissive: emissive ? color : 0x000000, emissiveIntensity: emissive }));
+  return mats.get(k);
+}
+const BOX = new THREE.BoxGeometry(1,1,1), SPH = new THREE.SphereGeometry(.5, 20, 14), CYL = new THREE.CylinderGeometry(.5,.5,1,24);
+function part(parent, geo, color, pos, size, emissive = 0) {
+  const m = new THREE.Mesh(geo, mat(color, emissive)); m.position.set(...pos); m.scale.set(...size); parent.add(m); return m;
+}
+function pivot(parent, pos = [0,0,0]) { const g = new THREE.Group(); g.position.set(...pos); parent.add(g); return g; }
+function setColor(mesh, color, emissive = 0) { mesh.material = mat(color, emissive); }
+
+// Text: sprites that always face the viewer (desktop and VR).
+function label(w, h, px = 64) {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = Math.round(1024 * h / w);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+  s.scale.set(w, h, 1); s.userData.last = null;
+  s.set = (text, color = WHITE, bg = 'rgba(10,14,12,.78)') => {
+    const key = text + color; if (s.userData.last === key) return; s.userData.last = key;
+    const g = c.getContext('2d'); g.clearRect(0,0,c.width,c.height); s.visible = !!text; if (!text) return;
+    const lines = text.split('\n'); let p = px; g.font = `bold ${p}px system-ui, Arial`;
+    const wide = Math.max(...lines.map(l => g.measureText(l).width));
+    if (wide + p > c.width - 8) { p = Math.floor(p * (c.width - 8) / (wide + p)); g.font = `bold ${p}px system-ui, Arial`; }
+    const tw = Math.min(c.width - 8, Math.max(...lines.map(l => g.measureText(l).width)) + p);
+    const th = Math.min(c.height - 8, lines.length * p * 1.2 + p * .5);
+    g.fillStyle = bg; g.beginPath(); g.roundRect((c.width - tw) / 2, (c.height - th) / 2, tw, th, p * .3); g.fill();
+    g.fillStyle = color; g.textAlign = 'center'; g.textBaseline = 'middle';
+    lines.forEach((l, i) => g.fillText(l, c.width / 2, c.height / 2 + (i - (lines.length - 1) / 2) * p * 1.2));
+    tex.needsUpdate = true;
+  };
+  return s;
+}
+
+// ---------------- Facility ----------------
+part(scene, BOX, '#4a4f52', [0,-.05,5], [40,.1,40]);
+part(scene, BOX, '#2c3236', [0,3,-1.2], [40,6,.2]);
+const proc = label(11, .5, 44); proc.position.set(0, 6.1, -.2); scene.add(proc);
+proc.set('How tyres become tiles:  1 Receive + sort  >  2 Shred, remove steel + fibre  >  3 Mix crumb with binder  >  4 Press, cure + check quality', '#96ffaa');
+
+// Scoreboard (canvas texture on a panel behind the lanes)
+const boardCanvas = document.createElement('canvas'); boardCanvas.width = 2048; boardCanvas.height = 654;
+const boardTex = new THREE.CanvasTexture(boardCanvas); boardTex.colorSpace = THREE.SRGBColorSpace;
+const board = new THREE.Mesh(new THREE.PlaneGeometry(11.6, 3.7), new THREE.MeshBasicMaterial({ map: boardTex }));
+board.position.set(0, 3.85, -.25); scene.add(board);
+part(scene, BOX, '#0b0f12', [0, 3.85, -.32], [11.8, 3.9, .1]);
+
+// Start pedestal (for VR)
+part(scene, BOX, '#ffbf00', [0, .5, 10.4], [.22,1,.22]);
+const startBtn = part(scene, CYL, '#14cc1a', [0, 1.03, 10.4], [.16,.06,.16], 1.5);
+const startLbl = label(1.3, .35, 70); startLbl.position.set(0, 1.35, 10.4); scene.add(startLbl);
+
+// ---------------- Lanes ----------------
+function makePerson(parent, name, tagColor) {
+  const P = {};
+  P.root = pivot(parent); P.inner = pivot(P.root);
+  P.pelvis = pivot(P.inner, [0,.95,0]); P.torso = pivot(P.pelvis);
+  P.body = part(P.torso, BOX, '#ff7a00', [0,.32,0], [.44,.64,.26]);
+  P.neck = pivot(P.torso, [0,.64,0]);
+  P.head = part(P.neck, SPH, '#c68b5e', [0,.14,0], [.26,.26,.26]);
+  P.hat = part(P.neck, SPH, '#ffc700', [0,.23,0], [.31,.15,.31]);
+  P.resp = part(P.neck, BOX, '#ebebe6', [0,.08,.13], [.14,.10,.08]);
+  P.glasses = part(P.neck, BOX, '#050508', [0,.17,.13], [.20,.04,.03]);
+  P.muffL = part(P.neck, CYL, '#e61a0d', [-.14,.14,0], [.11,.06,.11]); P.muffL.rotation.z = Math.PI/2;
+  P.muffR = part(P.neck, CYL, '#e61a0d', [.14,.14,0], [.11,.06,.11]); P.muffR.rotation.z = Math.PI/2;
+  P.armPL = pivot(P.torso, [-.27,.58,0]); P.armPR = pivot(P.torso, [.27,.58,0]);
+  P.armL = part(P.armPL, BOX, '#ff7a00', [0,-.28,0], [.10,.55,.10]);
+  P.armR = part(P.armPR, BOX, '#ff7a00', [0,-.28,0], [.10,.55,.10]);
+  P.handL = part(P.armPL, SPH, '#c68b5e', [0,-.58,0], [.11,.11,.11]);
+  P.handR = part(P.armPR, SPH, '#c68b5e', [0,-.58,0], [.11,.11,.11]);
+  P.bottle = part(P.armPR, CYL, '#338cff', [0,-.64,.06], [.07,.2,.07]);
+  P.legPL = pivot(P.pelvis, [-.11,0,0]); P.legPR = pivot(P.pelvis, [.11,0,0]);
+  P.legL = part(P.legPL, BOX, '#141a33', [0,-.44,0], [.15,.88,.15]);
+  P.legR = part(P.legPR, BOX, '#141a33', [0,-.44,0], [.15,.88,.15]);
+  P.bootL = part(P.legPL, BOX, '#050505', [0,-.9,.05], [.15,.09,.25]);
+  P.bootR = part(P.legPR, BOX, '#050505', [0,-.9,.05], [.15,.09,.25]);
+  P.tyre = part(P.torso, CYL, '#060607', [0,.22,.42], [.62,.18,.62]); P.tyre.rotation.x = Math.PI/2;
+  P.tag = label(1, .3, 90); P.tag.position.set(0, 2.2, 0); P.root.add(P.tag); P.tag.set(name, tagColor);
+  P.yaw = 0; P.walk = 0; P.lie = 0;
+  return P;
+}
+
+function makeLane(side, healthy) {
+  const L = { side, healthy };
+  L.root = pivot(scene, [side * 3.2, 0, 0]);
+  L.at = (o, a, y = 0) => new THREE.Vector3(side * o / 100, y, a / 100);
+  const put = (geo, color, oa, y, size) => part(L.root, geo, color, L.at(oa[0], oa[1], y).toArray(), size);
+  part(L.root, BOX, healthy ? '#1c4a26' : '#5a1f1a', [0,.006,4.5], [5.8,.012,9]);
+  put(BOX, '#3b5f8a', [215,80], .95, [.5,1.9,.7]);
+  L.pile = [0,1,2].map(i => put(CYL, '#060607', PILE_AT, .09 + i * .18, [.62,.18,.62]));
+  L.loose = put(CYL, '#08080a', PILE_AT, .63, [.62,.18,.62]);
+  L.cart = pivot(L.root, L.at(...CART_START).toArray());
+  part(L.cart, BOX, '#f0a020', [0,.22,0], [.8,.3,.56]);
+  L.cartLight = part(L.cart, SPH, '#14e626', [0,.44,-.25], [.12,.12,.12], 1.5);
+  // robot cell
+  const [cx, ca] = CELL, [hx, ha] = CELL_HALF;
+  for (const [o, a, sx, sz] of [[cx-hx, ca, .08, 2*ha/100], [cx+hx, ca, .08, 2*ha/100], [cx, ca-ha, 2*hx/100, .08], [cx, ca+ha, 2*hx/100, .08]])
+    part(L.root, BOX, '#ffbf00', L.at(o, a, .015).toArray(), [sx, .02, sz]).material = mat('#ffbf00', .5);
+  put(CYL, '#d96a10', ARM_AT, .2, [.5,.4,.5]);
+  L.turret = pivot(L.root, L.at(ARM_AT[0], ARM_AT[1], .4).toArray());
+  part(L.turret, BOX, '#e07818', [0,.45,0], [.26,.9,.26]);
+  L.beacon = part(L.turret, SPH, '#14e626', [0,1.0,0], [.14,.14,.14], 2);
+  L.shoulder = pivot(L.turret, [0,.88,0]);
+  part(L.shoulder, BOX, '#e07818', [side * -.45,0,0], [.9,.2,.2]);
+  part(L.shoulder, BOX, '#333', [side * -.92,-.1,0], [.16,.24,.3]);
+  // shredder
+  put(BOX, '#124d33', MACHINE_AT, .55, [1,1.1,.9]);
+  L.drum = put(BOX, '#888', MACHINE_AT, 1.16, [.8,.12,.14]);
+  if (healthy) { put(CYL, '#9aa4ad', MACHINE_AT, 1.95, [.7,.16,.7]); put(CYL, '#9aa4ad', MACHINE_AT, 3.3, [.18,2.55,.18]); }
+  L.padlock = put(BOX, '#d90808', [MACHINE_AT[0]-52, MACHINE_AT[1]+15], .8, [.06,.13,.1]);
+  L.lockTag = put(BOX, '#ffcc00', [MACHINE_AT[0]-52, MACHINE_AT[1]-5], .66, [.02,.15,.11]);
+  // rest area + mixer
+  put(BOX, '#805c33', SPOT.bench, .22, [1.3,.45,.4]);
+  put(BOX, '#1a59cc', SPOT.bench, 2.55, [2.2,.06,1.5]);
+  put(CYL, '#338cff', COOLER_AT, .45, [.3,.9,.3]);
+  put(CYL, '#1a4099', MIXER_AT, .4, [.6,.8,.6]);
+  L.lid = put(CYL, '#80858c', MIXER_AT, .83, [.66,.06,.66]);
+  L.wbgt = label(1.1, .5, 80); L.wbgt.position.copy(L.at(COOLER_AT[0], COOLER_AT[1], 1.35)); L.root.add(L.wbgt);
+  L.wbgt.set('WBGT 30 C\nlimit 28 C', AMBER);
+  // effects
+  L.dust = Array.from({ length: 14 }, () => put(SPH, '#59504a', [0,0], 0, [.07,.07,.07]));
+  L.noise = Array.from({ length: 3 }, () => { const r = new THREE.Mesh(new THREE.TorusGeometry(1, .02, 6, 40), mat('#ffd919', 2)); r.rotation.x = Math.PI/2; L.root.add(r); return r; });
+  L.sweat = Array.from({ length: 5 }, () => put(SPH, '#66b3ff', [0,0], 0, [.05,.07,.05]));
+  L.flash = put(SPH, '#ff0000', MACHINE_AT, 1.1, [.3,.3,.3]); L.flash.material = new THREE.MeshBasicMaterial({ color: 0xff0000, transparent: true });
+  L.callout = label(4, .5, 56); L.root.add(L.callout);
+  L.person = makePerson(L.root, healthy ? 'SAM' : 'ALEX', healthy ? GREEN : RED);
+  L.meters = new Array(6).fill(0);
+  L.armPhase = 0; L.drumPhase = 0;
+  return L;
+}
+const laneH = makeLane(-1, true), laneU = makeLane(1, false);
+const lanes = [laneH, laneU];
+
+// ---------------- Poses ----------------
+const D = Math.PI / 180;
+function poseAngles(p, ph, t) {
+  const S = Math.sin(ph), a = { legL:0, legR:0, armL:0, armR:0, torso:0, head:0, roll:0, drop:0, lie:0 };
+  switch (p) {
+    case 'walk': a.legL = 25*S; a.legR = -25*S; a.armL = -20*S; a.armR = 20*S; break;
+    case 'guide': a.legL = 25*S; a.legR = -25*S; a.armL = -15*S; a.armR = 80; break;
+    case 'carryBad': a.legL = 15*S; a.legR = -15*S; a.torso = 35; a.armL = a.armR = 60; a.roll = 8; break;
+    case 'slouch': a.torso = 10; a.head = -30; a.armR = 75; a.armL = 45; break;
+    case 'cheer': a.armL = a.armR = 155 + 15*Math.sin(t*6); a.drop = -8*Math.abs(Math.sin(t*3.2)); break;
+    case 'liftBad': a.torso = 80; a.head = 25; a.armL = a.armR = 10; break;
+    case 'reach': a.torso = 25; a.armR = 95 + 10*Math.sin(t*4); a.armL = 40 + 10*Math.sin(t*4+1.5); break;
+    case 'cough': a.torso = 30 + 8*Math.abs(Math.sin(t*7)); a.head = -15; a.armR = 135; a.armL = 10; break;
+    case 'coverEars': a.armL = a.armR = 150; a.head = -10; a.torso = 10; a.roll = 4*Math.sin(t*5); break;
+    case 'hurt': a.torso = 30; a.armR = 70; a.armL = 75; a.roll = 5*Math.sin(t*9); a.head = -20; break;
+    case 'sit': a.drop = 45; a.legL = a.legR = 85; a.torso = -5; break;
+    case 'sitDrink': a.drop = 45; a.legL = a.legR = 85; a.torso = -5; a.armR = (t % 4) < 2.5 ? 150 : 20; a.head = (t % 4) < 2.5 ? 15 : 0; break;
+    case 'wobble': a.roll = 10*Math.sin(t*2); a.torso = 15 + 5*Math.sin(t*1.3); a.head = -10; a.armL = 30; break;
+    case 'slump': a.lie = 1; break;
+    default: a.armL = a.armR = 3*Math.sin(t*1.5);
+  }
+  return a;
+}
+function applyPose(P, a, dt) {
+  P.lie += ((a.lie || 0) - P.lie) * Math.min(1, dt * 2);
+  P.pelvis.position.y = .95 - a.drop / 100;
+  P.torso.rotation.x = a.torso * D;
+  P.neck.rotation.x = -a.head * D;
+  P.armPL.rotation.x = -a.armL * D; P.armPR.rotation.x = -a.armR * D;
+  P.legPL.rotation.x = -a.legL * D; P.legPR.rotation.x = -a.legR * D;
+  P.inner.rotation.z = a.roll * D + P.lie * Math.PI / 2;
+  P.inner.position.y = P.lie * .22;
+}
+
+// ---------------- Script: what each worker does in each step ----------------
+// Returns { to:[out,along], face:'out'|'view', pose, movePose, callout:[text,color,[out,along]] , flags }
+function script(L, step, t) {
+  const H = L.healthy, r = { face: 'out', pose: 'stand', movePose: 'walk', callout: null };
+  const say = (txt, col, at) => r.callout = [txt, col, at];
+  switch (step) {
+    case -1: r.to = SPOT.start; r.face = 'view'; break;
+    case 0:
+      if (H) { r.to = SPOT.locker; r.pose = t < 5 ? 'reach' : 'stand'; r.ppe = t >= 4; if (t >= 4) say('PPE ON', GREEN, SPOT.locker); }
+      else { r.to = [40,110]; r.face = 'view'; r.pose = 'slouch'; if (t >= 4) say('NO PPE', RED, [40,110]); }
+      break;
+    case 1:
+      if (H) { r.movePose = 'guide'; r.pose = 'guide';
+        if (t < 5) r.to = [60,300]; else { r.to = [-10,380]; r.cartTo = CART_DROP; }
+        r.tyreOnCart = t >= 3.5; say('The robot cart carries the load', GREEN, [120,330]); }
+      else {
+        if (t < 6) { r.to = SPOT.pile; r.pose = t < 3 ? 'stand' : 'liftBad'; r.carry = t >= 5; }
+        else if (t < 11) { r.to = [30,420]; r.face = 'view'; r.pose = 'carryBad'; r.movePose = 'carryBad'; r.carry = true; }
+        else { r.to = [30,420]; r.face = 'view'; r.pose = 'hurt'; r.dropped = true; }
+        if (t >= 3) say('Bent back + twist = back injury', RED, [120,360]);
+      }
+      break;
+    case 2:
+      if (H) { r.to = (t >= 5 && t < 9.5) ? [105,470] : SPOT.safe;
+        r.slow = t >= 6 && t < 10;
+        say(r.slow ? 'Robot slows down when I come near' : 'Robot working - I stay behind the line', r.slow ? AMBER : GREEN, CELL); }
+      else {
+        if (t < 4) r.to = SPOT.safe; else if (t < 9) { r.to = SPOT.inCell; r.pose = 'reach'; } else { r.to = [40,540]; r.face = 'view'; }
+        r.stopped = t >= 5 && t < 13;
+        if (t >= 13) say('Reset after Alex left - robot restarts', AMBER, CELL);
+        else if (t >= 9) say('STILL STOPPED - needs a reset', RED, CELL);
+        else if (r.stopped) say('PROTECTIVE STOP - robot and line stopped!', RED, CELL);
+      }
+      break;
+    case 3:
+      r.to = SPOT.machine; r.noise = .5;
+      if (H) { r.pose = 'reach'; r.dust = .12; say('Exhaust hood removes dust at the source', GREEN, MACHINE_AT); }
+      else { r.pose = t < 7 ? 'reach' : 'cough'; r.dust = 1; say('Only a warning sign - breathing rubber dust', RED, MACHINE_AT); }
+      break;
+    case 4:
+      r.to = SPOT.machine; r.noise = 1;
+      if (H) { r.pose = 'reach'; r.dust = .08; say('Over 85 dBA: ear muffs on', GREEN, MACHINE_AT); }
+      else { r.pose = t < 3 ? 'reach' : 'coverEars'; r.dust = .5; say('Over 85 dBA - no ear protection', RED, MACHINE_AT); }
+      break;
+    case 5:
+      r.to = SPOT.machine;
+      if (H) { r.locked = t >= 2.5 && t < 13.5; r.pose = (t >= 5 && t < 13) ? 'reach' : 'stand'; r.noise = r.locked ? 0 : 1;
+        say(r.locked ? 'LOCKED OUT + TAGGED - safe to clear the jam' : 'Machine running - lock it out first', r.locked ? GREEN : AMBER, MACHINE_AT); }
+      else { r.noise = 1; r.dust = .3; r.pose = t < 5 ? 'reach' : 'hurt';
+        if (t >= 5) { r.injury = t < 9 ? 1 : .4; say('INJURY! Hand caught in the running machine', RED, MACHINE_AT); }
+        else say('Reaching into a running machine...', AMBER, MACHINE_AT); }
+      break;
+    case 6:
+      r.to = SPOT.mixer; r.dustAt = [215, MIXER_AT[1]];
+      if (H) { r.pose = 'reach'; r.dust = .05; say('Chemical gloves + respirator, lid closed', GREEN, MIXER_AT); }
+      else { r.pose = t < 8 ? 'reach' : (t < 11.5 ? 'cough' : 'hurt'); r.dust = .7; r.rash = t >= 8;
+        say(t >= 8 ? 'Skin rash + asthma: isocyanate sensitisation' : 'Bare hands, open lid: isocyanate fumes', t >= 8 ? RED : AMBER, MIXER_AT); }
+      break;
+    case 7:
+      if (H) { r.to = SPOT.bench; r.face = 'view'; r.pose = t < 7 ? 'sit' : 'sitDrink'; say('WBGT over 28 C: water + shade break', GREEN, SPOT.bench); }
+      else { r.to = SPOT.mixer; r.sweat = 1; r.pose = t < 6 ? 'reach' : (t < 11 ? 'wobble' : 'slump');
+        say(t >= 11 ? 'Heat exhaustion - call first aid!' : (t >= 6 ? 'Dizzy and overheated' : 'Ignoring the WBGT warning'), t >= 11 ? RED : AMBER, SPOT.mixer); }
+      break;
+    default:
+      if (H) { r.to = [0,760]; r.face = 'view'; r.pose = 'cheer'; say('Goes home healthy', GREEN, [0,760]); }
+      else { r.to = SPOT.mixer; r.pose = 'slump'; r.sweat = .5; say('Sent to first aid', RED, SPOT.mixer); }
+  }
+  if (step >= 0 && !H) r.rash = r.rash || step >= 7;
+  return r;
+}
+
+// ---------------- Demo state ----------------
+let step = -1, stepT = 0, running = false, paused = false, total = 0, sinceEnd = 0;
+function setStep(s, teleport) {
+  step = Math.max(-1, Math.min(N, s)); stepT = 0;
+  const row = Math.min(step - 1, N - 1);
+  for (const L of lanes) {
+    const tgt = L.healthy ? TARGET_H : TARGET_U;
+    for (let m = 0; m < 6; m++) L.meters[m] = row >= 0 ? tgt[row][m] : 0;
+    if (teleport) placeAtStepStart(L);
+  }
+}
+function placeAtStepStart(L) {
+  // Put each worker where the previous step left them, so jumping between steps looks right.
+  const prev = step <= 0 ? null : script(L, step - 1, STEP_S - .01);
+  const P = L.person, to = prev ? prev.to : SPOT.start;
+  P.root.position.copy(L.at(to[0], to[1]));
+  P.lie = prev && prev.pose === 'slump' ? 1 : 0;
+  L.cart.position.copy(L.at(...(L.healthy && step >= 2 ? CART_DROP : CART_START)));
+}
+function restart() { setStep(0, true); running = true; paused = false; total = 0; sinceEnd = 0; }
+setStep(-1, true);
+
+const flagsOf = L => L.meters.filter(v => v >= .7).length;
+function drawBoard() {
+  const g = boardCanvas.getContext('2d'), W = boardCanvas.width;
+  g.fillStyle = '#05080a'; g.fillRect(0, 0, W, boardCanvas.height);
+  let title, tipH, tipU;
+  if (step < 0) { title = 'Healthy habits: 8 steps in 2 minutes'; tipH = 'Watch Sam do each task\nthe healthy way.'; tipU = 'Watch Alex do the same task\nthe unhealthy way.'; }
+  else if (step < N) { title = `Step ${step + 1} of ${N}: ${STEPS[step][0]}`; tipH = STEPS[step][1]; tipU = STEPS[step][2]; }
+  else { title = 'End of shift: compare the two workers'; tipH = 'All meters green.\nSam goes home healthy.'; tipU = `${flagsOf(laneU)} red warnings.\nAlex is sent to first aid.`; }
+  g.textBaseline = 'middle';
+  g.fillStyle = WHITE; g.font = 'bold 60px system-ui, Arial'; g.textAlign = 'center'; g.fillText(title, W / 2, 60);
+  const left = Math.max(0, N * STEP_S + SUMMARY_S - total), secs = Math.ceil(step < 0 ? N * STEP_S + SUMMARY_S : left);
+  g.fillStyle = AMBER; g.font = 'bold 52px system-ui, Arial'; g.textAlign = 'right';
+  g.fillText(`${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`, W - 40, 60);
+  for (let i = 0; i < N; i++) {
+    g.fillStyle = i < step ? '#13bf26' : (i === step ? WHITE : '#1f2024');
+    g.fillRect(W / 2 - N * 34 + i * 68 + 8, 108, 52, 22);
+  }
+  [[laneH, 'SAM - THE HEALTHY WAY', GREEN, tipH], [laneU, 'ALEX - THE UNHEALTHY WAY', RED, tipU]].forEach(([L, head, col, tip], k) => {
+    const x0 = k * W / 2, cx = x0 + W / 4;
+    g.textAlign = 'center'; g.fillStyle = col; g.font = 'bold 48px system-ui, Arial'; g.fillText(head, cx, 190);
+    g.fillStyle = WHITE; g.font = '34px system-ui, Arial';
+    tip.split('\n').forEach((l, i) => g.fillText(l, cx, 250 + i * 42));
+    L.meters.forEach((v, m) => {
+      const y = 360 + m * 44;
+      g.textAlign = 'right'; g.fillStyle = WHITE; g.font = '30px system-ui, Arial'; g.fillText(METERS[m], x0 + 340, y);
+      g.fillStyle = '#141518'; g.fillRect(x0 + 370, y - 15, 580, 30);
+      g.fillStyle = meterColor(v); g.fillRect(x0 + 370, y - 15, 580 * Math.max(.01, v), 30);
+    });
+  });
+  g.fillStyle = '#5a6068'; g.fillRect(W / 2 - 2, 160, 4, 450);
+  g.fillStyle = '#aaaaaa'; g.font = '24px system-ui, Arial'; g.textAlign = 'center';
+  g.fillText('Illustrative training demo - simplified meters, not occupational-safety guidance.', W / 2, 636);
+  boardTex.needsUpdate = true;
+}
+
+// ---------------- Per-frame update ----------------
+const tmp = new THREE.Vector3();
+function updateLane(L, dt, now) {
+  const r = script(L, step, stepT), P = L.person;
+  // move toward the target spot at walking speed
+  const target = L.at(r.to[0], r.to[1]);
+  tmp.subVectors(target, P.root.position); tmp.y = 0;
+  const dist = tmp.length(), moving = dist > .03 && P.lie < .5;
+  if (moving) {
+    const stepLen = Math.min(dist, 1.3 * dt); P.root.position.addScaledVector(tmp.normalize(), stepLen);
+    P.walk += dt * 7;
+  }
+  let yawTarget = moving ? Math.atan2(tmp.x, tmp.z) : (r.face === 'view' ? 0 : (L.side > 0 ? Math.PI / 2 : -Math.PI / 2));
+  let dy = yawTarget - P.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); P.yaw += dy * Math.min(1, dt * 6);
+  P.root.rotation.y = P.yaw;
+  applyPose(P, poseAngles(moving ? r.movePose : r.pose, P.walk, now), dt);
+  // clothing / PPE
+  const ppe = L.healthy && (step > 0 || (step === 0 && r.ppe));
+  for (const m of [P.hat, P.resp, P.glasses, P.muffL, P.muffR]) m.visible = ppe;
+  const vest = ppe ? '#ff7a00' : '#4d5a66';
+  setColor(P.body, vest);
+  const rash = !!r.rash || (!L.healthy && step >= N);
+  setColor(P.armL, rash ? '#d92626' : vest); setColor(P.armR, rash ? '#d92626' : vest);
+  setColor(P.handL, ppe ? '#ffb31a' : '#c68b5e'); setColor(P.handR, ppe ? '#ffb31a' : '#c68b5e');
+  setColor(P.bootL, ppe ? '#050505' : '#cccccc'); setColor(P.bootR, ppe ? '#050505' : '#cccccc');
+  P.bottle.visible = r.pose === 'sitDrink';
+  P.tyre.visible = !!r.carry;
+  // tyre + cart
+  if (L.healthy) {
+    if (step === 1 && r.cartTo) { const ct = L.at(...r.cartTo); L.cart.position.lerp(ct, Math.min(1, dt * .5)); }
+    const onCart = step > 1 || (step === 1 && r.tyreOnCart);
+    if (onCart) L.loose.position.set(L.cart.position.x, .46, L.cart.position.z); else L.loose.position.copy(L.at(PILE_AT[0], PILE_AT[1], .63));
+    setColor(L.cartLight, step === 1 && r.cartTo && L.cart.position.distanceTo(L.at(...CART_DROP)) > .05 ? '#ff8000' : '#14e626', 1.5);
+  } else {
+    L.loose.visible = !(step === 1 && r.carry);
+    if (step > 1 || (step === 1 && r.dropped)) L.loose.position.copy(L.at(30, 470, .09)); else L.loose.position.copy(L.at(PILE_AT[0], PILE_AT[1], .63));
+  }
+  // robot arm
+  const speed = r.stopped ? 0 : (r.slow ? .3 : 1);
+  L.armPhase += dt * speed * 1.4;
+  L.turret.rotation.y = .9 * Math.sin(L.armPhase);
+  L.shoulder.rotation.z = .25 * Math.sin(L.armPhase * 2);
+  const blink = Math.sin(now * 8) > 0;
+  setColor(L.beacon, r.stopped ? (blink ? '#ff0505' : '#400000') : (r.slow ? '#ff8c00' : '#14e626'), 2);
+  // machine
+  L.drumPhase += dt * (r.locked ? 0 : 12);
+  L.drum.rotation.x = L.drumPhase;
+  L.padlock.visible = L.lockTag.visible = !!r.locked;
+  L.lid.visible = L.healthy;
+  L.wbgt.visible = step === 7;
+  // dust / fumes
+  const dust = r.dust || 0, src = r.dustAt || MACHINE_AT;
+  L.dust.forEach((d, i) => {
+    d.visible = dust > 0 && i < Math.ceil(14 * dust);
+    if (!d.visible) return;
+    const k = ((now * .35 + i / 14) % 1);
+    const fume = step === 6;
+    setColor(d, fume ? '#b3cc40' : '#59504a');
+    if (L.healthy && step !== 6) { const p = L.at(src[0] + Math.sin(i * 2.4) * 30 * (1 - k), src[1] + Math.cos(i * 1.7) * 25 * (1 - k), 1.2 + k * .7); d.position.copy(p); }
+    else { const p = L.at(src[0] - k * 120 + Math.sin(i * 2.4 + now) * 20, src[1] + Math.cos(i * 1.7) * 40, (fume ? .9 : 1.2) + k * .6); d.position.copy(p); }
+  });
+  // noise rings
+  L.noise.forEach((ring, i) => {
+    const n = r.noise || 0; ring.visible = n > 0;
+    const k = ((now * .8 + i / 3) % 1);
+    ring.position.copy(L.at(MACHINE_AT[0], MACHINE_AT[1], 1.2)); ring.scale.setScalar(.3 + k * 1.6 * n);
+  });
+  // sweat
+  L.sweat.forEach((s, i) => {
+    s.visible = (r.sweat || 0) > 0 && P.lie < .5;
+    const k = ((now * 1.2 + i / 5) % 1);
+    s.position.set(P.root.position.x + Math.sin(i * 2.1) * .15, 1.75 - k * .5, P.root.position.z + Math.cos(i * 2.1) * .15);
+  });
+  // injury flash
+  L.flash.visible = (r.injury || 0) > 0;
+  L.flash.material.opacity = (r.injury || 0) * (.5 + .5 * Math.sin(now * 12));
+  // callout
+  if (r.callout) { L.callout.set(r.callout[0], r.callout[1]); L.callout.position.copy(L.at(r.callout[2][0], r.callout[2][1], 2.8)); }
+  else L.callout.set('');
+  // meters ease toward this step's targets
+  if (step >= 0) {
+    const row = Math.min(step, N - 1), tgt = L.healthy ? TARGET_H : TARGET_U;
+    for (let m = 0; m < 6; m++) L.meters[m] += (tgt[row][m] - L.meters[m]) * Math.min(1, dt * .4);
+  }
+}
+
+let boardTimer = 0;
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), .1), now = clock.elapsedTime;
+  if (running && !paused) {
+    stepT += dt; total += dt;
+    const len = step < N ? STEP_S : SUMMARY_S;
+    if (stepT >= len) { if (step < N) setStep(step + 1, false); else { running = false; sinceEnd = 0; } }
+  }
+  if (!running && step >= N) { sinceEnd += dt; if (sinceEnd > 8) restart(); } // loop after the summary
+  for (const L of lanes) updateLane(L, running && !paused ? dt : dt * (step < 0 || step >= N ? 1 : 0), now);
+  startLbl.set(running ? (paused ? 'PAUSED' : 'TRIGGER: RESTART') : 'TRIGGER: START', running ? AMBER : GREEN);
+  setColor(startBtn, running ? '#ffbf00' : '#14cc1a', 1.5 + Math.sin(now * 4));
+  boardTimer -= dt; if (boardTimer <= 0) { drawBoard(); boardTimer = .1; }
+  tweenCamera(dt);
+  if (!renderer.xr.isPresenting) controls.update();
+  renderer.render(scene, camera);
+});
+
+// ---------------- Controls ----------------
+const $ = id => document.getElementById(id);
+$('start').onclick = () => { restart(); $('start').innerHTML = '&#10227; Restart'; };
+$('pause').onclick = () => { if (running) paused = !paused; $('pause').innerHTML = paused ? '&#9654; Resume' : '&#10073;&#10073; Pause'; };
+$('prev').onclick = () => { if (!running) restart(); setStep(step - 1 < 0 ? 0 : step - 1, true); total = step * STEP_S; };
+$('next').onclick = () => { if (!running) restart(); setStep(step + 1, true); total = step * STEP_S; };
+$('hide').onclick = () => { $('panel').style.display = 'none'; $('show').style.display = 'block'; };
+$('show').onclick = () => { $('panel').style.display = 'block'; $('show').style.display = 'none'; };
+
+const VIEWS = {
+  overview: [[0, 5.2, 17], [0, 1.8, 4.2]],
+  board:    [[0, 3.9, 7.5], [0, 3.85, 0]],
+  sam:      [[-1.2, 3.2, 10.5], [-4.6, 1, 5.4]],
+  alex:     [[1.2, 3.2, 10.5], [4.6, 1, 5.4]],
+};
+let camGoal = null;
+function setView(v) { camGoal = VIEWS[v].map(a => new THREE.Vector3(...a)); }
+function tweenCamera(dt) {
+  if (!camGoal || renderer.xr.isPresenting) return;
+  const k = Math.min(1, dt * 3);
+  camera.position.lerp(camGoal[0], k); controls.target.lerp(camGoal[1], k);
+  if (camera.position.distanceTo(camGoal[0]) < .02) camGoal = null;
+}
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => setView(b.dataset.view));
+camera.position.set(...VIEWS.overview[0]); controls.target.set(...VIEWS.overview[1]);
+renderer.domElement.addEventListener('pointerdown', () => { camGoal = null; });
+
+// VR: stand at the start pedestal; trigger starts or restarts the demo.
+renderer.xr.addEventListener('sessionstart', () => { rig.position.set(0, 0, 11.2); });
+renderer.xr.addEventListener('sessionend', () => { rig.position.set(0, 0, 0); });
+for (let i = 0; i < 2; i++) { const c = renderer.xr.getController(i); c.addEventListener('select', restart); rig.add(c); }
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
